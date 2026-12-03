@@ -4042,8 +4042,10 @@
         }
         .channel-detail-badge.is-muted { background: var(--ui-surface-soft); color: var(--ui-muted); }
         .channel-detail-help { margin: 7px 0 0; color: var(--ui-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
-        .channel-detail-sync { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--ui-text-secondary); font-size: 12px; line-height: 1.6; cursor: pointer; }
-        .channel-detail-sync input[type="checkbox"] { flex: 0 0 auto; width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0; cursor: pointer; }
+        #channelDetailModal .channel-detail-sync { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--ui-text-secondary); font-size: 12px; line-height: 1.6; cursor: pointer; }
+        /* 特异性必须高于 #channelDetailModal input（width:100% / height:40px），否则勾选框被撑满整行、文字错乱 */
+        #channelDetailModal .channel-detail-sync input[type="checkbox"] { flex: 0 0 auto; width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0; cursor: pointer; }
+        #channelDetailModal .channel-detail-sync span { min-width: 0; }
         .channel-detail-note { margin-top: 12px; padding: 12px 14px; border-radius: 11px; background: var(--ui-accent-soft); color: var(--ui-text-secondary); font-size: 12px; line-height: 1.7; }
         .channel-detail-note.is-warning { background: var(--ui-warning-soft); color: var(--ui-warning); }
         .channel-detail-note p { margin: 0; }
