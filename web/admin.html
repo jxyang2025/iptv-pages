@@ -4042,6 +4042,8 @@
         }
         .channel-detail-badge.is-muted { background: var(--ui-surface-soft); color: var(--ui-muted); }
         .channel-detail-help { margin: 7px 0 0; color: var(--ui-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+        .channel-detail-sync { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--ui-text-secondary); font-size: 12px; line-height: 1.6; cursor: pointer; }
+        .channel-detail-sync input[type="checkbox"] { flex: 0 0 auto; width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0; cursor: pointer; }
         .channel-detail-note { margin-top: 12px; padding: 12px 14px; border-radius: 11px; background: var(--ui-accent-soft); color: var(--ui-text-secondary); font-size: 12px; line-height: 1.7; }
         .channel-detail-note.is-warning { background: var(--ui-warning-soft); color: var(--ui-warning); }
         .channel-detail-note p { margin: 0; }
@@ -11151,6 +11153,26 @@ if(success){
             return (myPlaylistConfig.channelGroupMap || {})[`${groupName}::${channel.id}`] || '';
         }
 
+        /**
+         * 与给定显示名同名的所有频道（跨分组），返回 [{groupName, id}]。
+         * 用于「同步移动所有同名频道」——同一台常有来自不同源的多个线路，
+         * 逐个挪不现实。按当前显示名（含用户改过的名）精确匹配，跳过系统公告频道。
+         */
+        function sameNamedChannels(displayName) {
+            const name = String(displayName || '').trim();
+            const out = [];
+            if (!name) return out;
+            (myPlaylistOriginalData || []).forEach(group => {
+                (group.channels || []).forEach(ch => {
+                    if (isSystemAnnouncementChannel(ch)) return;
+                    const renameKey = `${group.name}::${ch.id}`;
+                    const shown = (myPlaylistConfig.channelRenameMap || {})[renameKey] || ch.name || '';
+                    if (String(shown).trim() === name) out.push({ groupName: group.name, id: ch.id });
+                });
+            });
+            return out;
+        }
+
         /** 「已隐藏」频道行上的「→ 目标分组」：条目按原分组列，标出它隐藏前被移去哪、恢复后回哪。 */
         function hiddenMovedTag(groupName, channel) {
             const target = channelMovedTo(groupName, channel);
@@ -14188,6 +14210,13 @@ if(success){
                 const moveOpts = moveNames.map(n => `<option value="${escapeHtml(n)}"${n === currentTarget ? ' selected' : ''}>${escapeHtml(n)}</option>`).join('');
                 const renameKey = `${groupName}::${channelId}`;
                 const currentName = (myPlaylistConfig.channelRenameMap && myPlaylistConfig.channelRenameMap[renameKey]) || channel.name || '';
+                const sameNames = sameNamedChannels(currentName);
+                const syncSameNameHTML = sameNames.length > 1
+                    ? `<label class="channel-detail-sync" title="播放列表里叫「${escapeHtml(currentName)}」的频道共 ${sameNames.length} 个，勾选后一次全部移到目标分组">
+                           <input type="checkbox" id="syncSameNameMove">
+                           <span>同步移动所有同名频道（共 ${sameNames.length} 个）</span>
+                       </label>`
+                    : '';
                 detailHTML += `
                     <section class="channel-detail-section">
                         <h4>频道设置</h4>
@@ -14199,6 +14228,7 @@ if(success){
                                     <button class="btn btn-primary" onclick="moveCurrentChannel()">移动</button>
                                 </div>
                                 <p class="channel-detail-help">将此频道归入所选分组，选回原分组即可取消归类。</p>
+                                ${syncSameNameHTML}
                             </div>
                         </div>
                         <div class="channel-detail-field">
@@ -14387,14 +14417,28 @@ if(success){
             const id = currentChannelDetail.id;
             const moveKey = `${groupName}::${id}`;
             const renamedOriginal = (myPlaylistConfig.groupRenameMap && myPlaylistConfig.groupRenameMap[groupName]) || groupName;
+            const cancel = target === renamedOriginal || target === groupName; // 选回原分组 = 取消归类
+
+            const syncBox = document.getElementById('syncSameNameMove');
+            const syncSameName = !!(syncBox && syncBox.checked);
+            // 同步移动：把同名频道一起归类。每条用「自己的原始分组::ID」算 key，移回原组时按各自原始组删除。
+            const shownName = (myPlaylistConfig.channelRenameMap && myPlaylistConfig.channelRenameMap[moveKey]) || currentChannelDetail.name || '';
+            const targets = syncSameName
+                ? sameNamedChannels(shownName)
+                : [{ groupName, id }];
 
             if (!myPlaylistConfig.channelGroupMap) myPlaylistConfig.channelGroupMap = {};
-            if (target === renamedOriginal || target === groupName) {
-                // 选回原分组 = 取消归类
-                delete myPlaylistConfig.channelGroupMap[moveKey];
-            } else {
-                myPlaylistConfig.channelGroupMap[moveKey] = target;
-            }
+            let affected = 0;
+            targets.forEach(t => {
+                const key = `${t.groupName}::${t.id}`;
+                const original = (myPlaylistConfig.groupRenameMap && myPlaylistConfig.groupRenameMap[t.groupName]) || t.groupName;
+                if (target === original || target === t.groupName) {
+                    delete myPlaylistConfig.channelGroupMap[key]; // 该频道移回自己的原分组
+                } else {
+                    myPlaylistConfig.channelGroupMap[key] = target;
+                }
+                affected++;
+            });
 
             try {
                 const response = await fetch(mpConfigUrl(), {
@@ -14410,7 +14454,9 @@ if(success){
                     // 移动后频道归到目标分组，而 loadMyPlaylist(false) 不会切组，需主动切到目标分组否则高亮不在可见集 (issue #50)
                     const ti = myPlaylistData.findIndex(g => g.name === target);
                     if (ti !== -1) { isViewingDeleted = false; selectedGroupIndex = ti; renderMyPlaylist(); }
-                    showStatus(`已移动到「${target}」`, 'success');
+                    showStatus(syncSameName && affected > 1
+                        ? `已将 ${affected} 个同名频道${cancel ? '取消归类' : `移动到「${target}」`}`
+                        : `已移动到「${target}」`, 'success');
                 } else {
                     showStatus('移动失败: ' + (result.message || ''), 'error');
                 }
