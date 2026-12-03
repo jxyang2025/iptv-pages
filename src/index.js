@@ -277,6 +277,65 @@ function sortGroupsByConfig(groups, cfg) {
   return [...fixed, ...rest];
 }
 
+// 上游 applyConfig 的核心：把「我的频道」配置应用到原始频道上。
+// 关键：单频道移动的 key 用「原始分组名::频道ID」，与前端保存时一致；
+// 目标分组优先级：单频道移动 > 分组重命名 > 原始分组。
+// 已隐藏的频道/分组不出现在 data 里（前端另用 originalData 显示「已隐藏」区）。
+// 注：关键字自动分组、组名智能合并、URL 去重已在 channels 重建/read 阶段完成，这里不重复。
+function applyPlaylistConfig(baseGroups, cfg) {
+  if (!cfg || typeof cfg !== 'object') return baseGroups;
+  const channelGroupMap = cfg.channelGroupMap || {};
+  const channelRenameMap = cfg.channelRenameMap || {};
+  const groupRenameMap = cfg.groupRenameMap || {};
+  const hidden = new Set(Array.isArray(cfg.hiddenChannels) ? cfg.hiddenChannels : []);
+  const deleted = Array.isArray(cfg.deletedGroups) ? cfg.deletedGroups : [];
+  const systemIds = new Set(['iptv-announcement', 'iptv-ysp-login-guide']);
+  const isDeletedGroup = (name) => deleted.some(p => {
+    const pattern = String(p);
+    return pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : pattern === name;
+  });
+
+  const buckets = new Map();
+  const push = (name, ch) => {
+    if (!buckets.has(name)) buckets.set(name, []);
+    buckets.get(name).push(ch);
+  };
+
+  for (const g of (Array.isArray(baseGroups) ? baseGroups : [])) {
+    const originalGroup = g.name;
+    const list = Array.isArray(g.channels) ? g.channels : (g.dataList || []);
+    for (const ch of list) {
+      const key = `${originalGroup}::${ch.id}`;
+      const isSystem = systemIds.has(ch?.id) || systemIds.has(ch?.tvgId);
+      if (hidden.has(key)) continue;
+      // 单频道改名：只改显示名，保留 tvgName 供 EPG 匹配
+      let channel = ch;
+      if (!isSystem && channelRenameMap[key]) channel = { ...channel, name: channelRenameMap[key] };
+      // 目标分组：移动 > 分组重命名 > 原始；公告频道不参与移动/改名/隐藏
+      let target = originalGroup;
+      const movedTo = isSystem ? '' : channelGroupMap[key];
+      if (movedTo) {
+        target = movedTo;
+      } else {
+        if (target !== '未分组' && !isSystem && groupRenameMap[target]) target = groupRenameMap[target];
+        if (isDeletedGroup(originalGroup)) continue;
+      }
+      if (isSystem && originalGroup === '公告') target = '公告';
+      push(target, channel);
+    }
+  }
+
+  // 自定义分组即使为空也要保留（用户建了就能在列表里看到、继续往里加频道）
+  const custom = Array.isArray(cfg.customGroups) ? cfg.customGroups : [];
+  for (const cg of custom) {
+    const name = typeof cg === 'string' ? cg : cg?.name;
+    if (name && !buckets.has(name)) buckets.set(name, []);
+  }
+
+  const out = [...buckets.entries()].map(([name, channels]) => ({ name, channels, dataList: channels }));
+  return sortGroupsByConfig(out, cfg);
+}
+
 // ---------- 默认配置 ----------
 const DEFAULT_SYS = {
   port: 0, host: '', pass: '', adminPath: 'admin',
@@ -769,8 +828,9 @@ async function handleApi(request, env, url, rel) {
     const [aliases, cfg, raw] = await Promise.all([
       loadGroupAliases(env), kvGet(env, 'playlist-config', DEFAULT_PLAYLIST_CFG()), kvGet(env, 'channels', []),
     ]);
-    const channels = sortGroupsByConfig(normalizeGroups(raw, aliases), cfg);
-    return ok(channels, { originalData: channels, hiddenCustomGroups: [] });
+    const base = normalizeGroups(raw, aliases); // 原始分组（供前端「已隐藏」区、原始组名 key 使用）
+    const data = applyPlaylistConfig(base, cfg); // 应用移动/改名/隐藏后的分组（与上游 applyConfig 语义一致）
+    return ok(data, { originalData: base, hiddenCustomGroups: [] });
   }
   if (seg === 'my-playlist-profiles' && method === 'GET') return ok([{ id: 'default', name: '默认' }]);
   if (seg === 'my-playlist-profiles' && method === 'POST') return ok(null, { message: '已保存' });
@@ -987,7 +1047,7 @@ async function handlePlaylistOut(env, url, rel) {
       loadGroupAliases(env),
       kvGet(env, 'channels', []),
     ]);
-    const groups = sortGroupsByConfig(normalizeGroups(raw, aliases), cfg);
+    const groups = applyPlaylistConfig(normalizeGroups(raw, aliases), cfg);
     const m3u = buildM3u(groups);
     const headers = { ...TEXT_HEADERS, 'Content-Disposition': 'inline; filename="interface.m3u"' };
     return new Response(m3u || '#EXTM3U\n', { headers });
