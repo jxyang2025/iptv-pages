@@ -11155,10 +11155,10 @@ if(success){
             return (myPlaylistConfig.channelGroupMap || {})[`${groupName}::${channel.id}`] || '';
         }
 
-        /** 频道显示名去掉所有空格（半角/全角/不换行）。与服务端口径一致，避免详情框和列表显示不一致。 */
+        /** 频道显示名去掉所有空格（半角/全角/不换行）和下划线 _。与服务端口径一致，避免详情框和列表显示不一致。 */
         function stripNameSpaces(name) {
             if (typeof name !== 'string') return name;
-            return name.replace(/\s+/g, '') || name;
+            return name.replace(/[\s_]+/g, '') || name;
         }
 
         /**

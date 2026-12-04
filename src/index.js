@@ -232,13 +232,13 @@ function dedupeByUrl(groups) {
   return out;
 }
 
-// 频道显示名去掉所有空格（半角、全角、不换行空格等 \s 覆盖的空白）。
+// 频道显示名去掉所有空格（半角、全角、不换行空格等 \s 覆盖的空白）和下划线 _。
 // 只改显示名 name；tvgName（EPG 匹配用）和 id（移动/改名/排序配置的 key）都不动，
 // 因此清洗不会影响用户已保存的 channelGroupMap / channelRenameMap / channelOrder。
 function stripNameSpaces(name) {
   if (typeof name !== 'string') return name;
-  const stripped = name.replace(/\s+/g, '');
-  return stripped || name; // 名字全是空格时保留原值，避免出现空名
+  const stripped = name.replace(/[\s_]+/g, '');
+  return stripped || name; // 名字全是空格/下划线时保留原值，避免出现空名
 }
 
 // 前端有两套字段约定：/api/channels 用 dataList，/api/my-playlist 用 channels。
