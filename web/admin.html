@@ -11155,6 +11155,12 @@ if(success){
             return (myPlaylistConfig.channelGroupMap || {})[`${groupName}::${channel.id}`] || '';
         }
 
+        /** 频道显示名去掉所有空格（半角/全角/不换行）。与服务端口径一致，避免详情框和列表显示不一致。 */
+        function stripNameSpaces(name) {
+            if (typeof name !== 'string') return name;
+            return name.replace(/\s+/g, '') || name;
+        }
+
         /**
          * 与给定显示名同名的所有频道（跨分组），返回 [{groupName, id}]。
          * 用于「同步移动所有同名频道」——同一台常有来自不同源的多个线路，
@@ -11168,7 +11174,7 @@ if(success){
                 (group.channels || []).forEach(ch => {
                     if (isSystemAnnouncementChannel(ch)) return;
                     const renameKey = `${group.name}::${ch.id}`;
-                    const shown = (myPlaylistConfig.channelRenameMap || {})[renameKey] || ch.name || '';
+                    const shown = stripNameSpaces((myPlaylistConfig.channelRenameMap || {})[renameKey] || ch.name || '');
                     if (String(shown).trim() === name) out.push({ groupName: group.name, id: ch.id });
                 });
             });
@@ -14211,7 +14217,7 @@ if(success){
                 if (!moveNames.includes(currentTarget)) moveNames.unshift(currentTarget);
                 const moveOpts = moveNames.map(n => `<option value="${escapeHtml(n)}"${n === currentTarget ? ' selected' : ''}>${escapeHtml(n)}</option>`).join('');
                 const renameKey = `${groupName}::${channelId}`;
-                const currentName = (myPlaylistConfig.channelRenameMap && myPlaylistConfig.channelRenameMap[renameKey]) || channel.name || '';
+                const currentName = stripNameSpaces((myPlaylistConfig.channelRenameMap && myPlaylistConfig.channelRenameMap[renameKey]) || channel.name || '');
                 const sameNames = sameNamedChannels(currentName);
                 const syncSameNameHTML = sameNames.length > 1
                     ? `<label class="channel-detail-sync" title="播放列表里叫「${escapeHtml(currentName)}」的频道共 ${sameNames.length} 个，勾选后一次全部移到目标分组">
@@ -14477,7 +14483,7 @@ if(success){
             }
             const inp = document.getElementById('channelRenameInput');
             if (!inp) return;
-            const newName = inp.value.trim();
+            const newName = stripNameSpaces(inp.value.trim());
             const groupName = currentChannelDetail.groupName; // 频道原始分组
             const id = currentChannelDetail.id;
             const renameKey = `${groupName}::${id}`;

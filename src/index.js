@@ -232,6 +232,15 @@ function dedupeByUrl(groups) {
   return out;
 }
 
+// 频道显示名去掉所有空格（半角、全角、不换行空格等 \s 覆盖的空白）。
+// 只改显示名 name；tvgName（EPG 匹配用）和 id（移动/改名/排序配置的 key）都不动，
+// 因此清洗不会影响用户已保存的 channelGroupMap / channelRenameMap / channelOrder。
+function stripNameSpaces(name) {
+  if (typeof name !== 'string') return name;
+  const stripped = name.replace(/\s+/g, '');
+  return stripped || name; // 名字全是空格时保留原值，避免出现空名
+}
+
 // 前端有两套字段约定：/api/channels 用 dataList，/api/my-playlist 用 channels。
 // 同一份分组数据必须两个字段都带，且指向同一数组，否则 renderGroupLists() 里
 // group.channels.length 会对 undefined 取 length 抛 TypeError（表现为"加载我的频道失败"）。
@@ -245,7 +254,11 @@ function normalizeGroups(groups, aliases = null) {
     const name = canonicalGroupName(g.name, aliases);
     if (!merged.has(name)) merged.set(name, []);
     const bucket = merged.get(name);
-    for (const ch of list) bucket.push(ch && ch.group !== name ? { ...ch, group: name } : ch);
+    for (const ch of list) {
+      if (!ch) { bucket.push(ch); continue; }
+      const cleanName = stripNameSpaces(ch.name);
+      bucket.push(cleanName !== ch.name || ch.group !== name ? { ...ch, name: cleanName, group: name } : ch);
+    }
   }
   // 再做 URL 全局去重；dedupeByUrl 返回的分组已同时带 channels/dataList 双字段。
   return dedupeByUrl([...merged.entries()].map(([name, dataList]) => ({ name, dataList })));
@@ -308,9 +321,9 @@ function applyPlaylistConfig(baseGroups, cfg) {
       const key = `${originalGroup}::${ch.id}`;
       const isSystem = systemIds.has(ch?.id) || systemIds.has(ch?.tvgId);
       if (hidden.has(key)) continue;
-      // 单频道改名：只改显示名，保留 tvgName 供 EPG 匹配
+      // 单频道改名：只改显示名，保留 tvgName 供 EPG 匹配；改名同样去空格
       let channel = ch;
-      if (!isSystem && channelRenameMap[key]) channel = { ...channel, name: channelRenameMap[key] };
+      if (!isSystem && channelRenameMap[key]) channel = { ...channel, name: stripNameSpaces(channelRenameMap[key]) };
       // 目标分组：移动 > 分组重命名 > 原始；公告频道不参与移动/改名/隐藏
       let target = originalGroup;
       const movedTo = isSystem ? '' : channelGroupMap[key];
