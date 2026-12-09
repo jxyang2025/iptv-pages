@@ -4085,6 +4085,28 @@
         /* 同名线路：所有分组里同名的条目，按分组聚在一起，逐条试播 / 隐藏 / 调先后 */
         .same-name-badge { display: inline-block; margin-left: 5px; padding: 0 5px; border: 1px solid var(--ui-accent-line); border-radius: 5px; background: var(--ui-accent-soft); color: var(--ui-accent); font-size: 10px; font-weight: 500; line-height: 16px; vertical-align: 1px; white-space: nowrap; cursor: pointer; }
         .same-name-badge:hover { background: var(--ui-accent-line); }
+
+        /* 列表同名聚合：同一台的几条线路合并成一张卡片，展开后逐条列出 */
+        .my-playlist-channel.same-name-aggregate { cursor: default; }
+        .my-playlist-channel.same-name-aggregate:hover { border-color: var(--ui-accent-line); }
+        .aggregate-expand { flex: 0 0 auto; width: 16px; color: var(--ui-muted); cursor: pointer; font-size: 11px; line-height: 1; -webkit-user-select: none; user-select: none; transition: transform .15s; }
+        .aggregate-expand.is-open { transform: rotate(90deg); }
+        .aggregate-lines {
+            grid-column: 1 / -1;
+            margin: -6px 0 2px;
+            padding: 4px 12px 8px 34px;
+            border: 1px solid var(--ui-line);
+            border-radius: 0 0 8px 8px;
+            background: var(--ui-surface-soft);
+        }
+        .aggregate-line { display: flex; align-items: center; gap: 9px; padding: 6px 0; font-size: 12px; }
+        .aggregate-line + .aggregate-line { border-top: 1px solid var(--ui-line); }
+        .aggregate-pos { flex: 0 0 20px; color: var(--ui-muted); font-variant-numeric: tabular-nums; }
+        .aggregate-info { flex: 1 1 auto; min-width: 0; }
+        .aggregate-src { color: var(--ui-text); line-height: 1.5; }
+        .aggregate-host { color: var(--ui-muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+        .aggregate-btns { flex: 0 0 auto; display: flex; gap: 5px; }
+        .aggregate-line .btn { min-height: 28px; padding: 3px 8px; font-size: 11px; }
         .same-name-group-title { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin: 14px 0 6px; color: var(--ui-text-secondary); font-size: 12px; font-weight: 600; }
         .same-name-group-title span { color: var(--ui-muted); font-weight: 400; }
         .same-name-line { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--ui-line); border-radius: 10px; background: var(--ui-surface); }
@@ -12149,6 +12171,7 @@ if(success){
                     <span class="group-action-label">组内频道</span>
                     <div class="group-action-btns">
                         <button class="btn btn-sm" onclick="toggleGroupSort()" title="点击切换：手动拖拽 ⇄ 按名称自动排序（中文按拼音、含数字按数值）">排序：${isNameSorted ? '名称' : '手动'}</button>
+                        <button class="btn btn-sm ${sameNameAggregated ? 'btn-primary' : ''}" onclick="toggleSameNameAggregate()" ${isNameSorted || isBatchMode ? 'disabled' : ''} title="${isNameSorted ? '按名称排序时始终逐条显示，切回手动排序后可聚合' : isBatchMode ? '批量管理时始终逐条显示，退出批量后可聚合' : '开：同名频道合并成一张卡片，点开看全部线路（播放器也是这样聚合的）；关：逐条显示，可拖拽调整先后'}">同名聚合：${sameNameAggregated ? '开' : '关'}</button>
                         <button class="btn btn-primary btn-sm" onclick="toggleBatchMode()">批量管理</button>
                     </div>
                 </div>
@@ -12361,29 +12384,7 @@ if(success){
                         <div style="text-align: center; padding: 40px; color: var(--ui-subtle);">当前分组暂无频道</div>
                     ` : `
                         <div class="my-playlist-channels">
-                            ${group.channels.map(channel => {
-                                const isProtected = isSystemAnnouncementChannel(channel);
-                                return `
-                                <div class="my-playlist-channel ${isBatchMode ? 'batch-mode' : ''} ${isProtected ? 'system-announcement' : ''} ${channel.id === lastEditedChannelId ? 'recently-edited' : ''}" data-channel-id="${channel.id}"
-                                     ${!isProtected && !isBatchMode && !isNameSorted ? `draggable="true" ondragstart="onChannelDragStart(event, '${channel.id}')" ondragend="onChannelDragEnd(event)" ondragover="onChannelDragOver(event)" ondrop="onChannelDrop(event, '${channel.id}')"` : ''}>
-                                    ${isProtected ? `<span class="channel-drag-handle" aria-hidden="true" title="系统公告固定置顶">🔒</span>` : isBatchMode ? `
-                                        <input type="checkbox" class="my-playlist-channel-checkbox"
-                                               onchange="toggleChannelSelection('${channel.id}')"
-                                               ${selectedChannels.has(channel.id) ? 'checked' : ''}>
-                                    ` : (isNameSorted ? `<span class="channel-drag-handle" aria-hidden="true"></span>` : `<span class="channel-drag-handle" aria-hidden="true" title="拖拽排序">⠿</span>`)}
-                                    ${channelStatusDots(channel)}
-                                    <div class="my-playlist-channel-name" title="点击查看详情：${channel.name}" onclick="showChannelDetail('${channel.id}', false)" style="cursor: pointer;">
-                                        <span class="channel-detail-hint" aria-hidden="true">ⓘ</span>${channel.name}${channelSourceBadge(channel)}${isBatchMode ? '' : sameNameBadge(channel)}
-                                    </div>
-                                    ${!isBatchMode ? `
-                                        <div class="my-playlist-channel-actions">
-                                            ${channel.url ? `<button class="channel-play-btn" title="在页面里播放" onclick="event.stopPropagation(); playInlineById('${channel.id}')">▶ 播放</button>` : ''}
-                                            <button onclick="event.stopPropagation(); hideChannel('${channel.id}')">隐藏</button>
-                                            <button title="以后叫这个名字的频道都不再出现（源换地址也一样）" onclick="event.stopPropagation(); blockChannelByName('${channel.id}')">屏蔽</button>
-                                        </div>
-                                    ` : ''}
-                                </div>
-                            `}).join('')}
+                            ${renderChannelCards(group, isBatchMode, isNameSorted, isProtectedAnnouncement)}
                         </div>
                     `}
                 `;
@@ -13836,6 +13837,119 @@ if(success){
 
         function sameNameKey(name) {
             return String(name || '').trim().toLowerCase();
+        }
+
+        // ===== 列表同名聚合显示 =====
+        // 同一台的几条线路在列表里合成一张卡片，点开展开逐条管理（播放器端本来就是同名聚合的）。
+        // 只是显示层的分组：不改 myPlaylistData，不碰 channelOrder / 移动 / 隐藏配置。
+        // 用户可关掉开关回到逐条显示，以便拖拽调整同名线路之间的顺序。
+        let sameNameAggregated = (() => {
+            try { return localStorage.getItem('iptv-same-name-aggregate') !== '0'; } catch (e) { return true; }
+        })();
+        const expandedAggregateKeys = new Set();
+
+        function toggleSameNameAggregate() {
+            sameNameAggregated = !sameNameAggregated;
+            try { localStorage.setItem('iptv-same-name-aggregate', sameNameAggregated ? '0' : '1'); } catch (e) {}
+            expandedAggregateKeys.clear();
+            renderMyPlaylist();
+            showStatus(sameNameAggregated ? '同名频道已合并显示' : '已改为逐条显示', 'success');
+        }
+
+        function toggleAggregateGroup(key) {
+            if (expandedAggregateKeys.has(key)) expandedAggregateKeys.delete(key);
+            else expandedAggregateKeys.add(key);
+            renderGroupDetail();
+        }
+
+        // 把当前分组的频道按同名分组：返回 [{ key, name, channels:[...], represent }]。
+        // 保持首次出现的顺序，代表行取第一条（播放器聚合时它也是默认源）。
+        // 只有一条的组保持原样交给调用方逐条渲染；系统公告不参与聚合。
+        function groupChannelsByName(channels) {
+            const out = [];
+            const index = new Map();
+            for (const ch of (Array.isArray(channels) ? channels : [])) {
+                if (isSystemAnnouncementChannel(ch)) { out.push(null); continue; }
+                const key = sameNameKey(ch.name) || `__noname_${out.length}`;
+                if (!index.has(key)) {
+                    index.set(key, out.length);
+                    out.push({ key, channels: [] });
+                }
+                out[index.get(key)].channels.push(ch);
+            }
+            return out;
+        }
+
+        // 单条频道卡片（原来的渲染逻辑），供逐条显示和聚合展开内部复用。
+        // inlineLines=true 时用于聚合展开区：不显示拖拽/批量勾选，且同名徽标交给聚合卡片统一显示。
+        function singleChannelCard(channel, isProtected, isBatchMode, isNameSorted, opts = {}) {
+            const inlineLines = !!opts.inlineLines;
+            const dragAttrs = (!inlineLines && !isProtected && !isBatchMode && !isNameSorted)
+                ? `draggable="true" ondragstart="onChannelDragStart(event, '${channel.id}')" ondragend="onChannelDragEnd(event)" ondragover="onChannelDragOver(event)" ondrop="onChannelDrop(event, '${channel.id}')"` : '';
+            const lead = isProtected
+                ? `<span class="channel-drag-handle" aria-hidden="true" title="系统公告固定置顶">🔒</span>`
+                : isBatchMode
+                    ? `<input type="checkbox" class="my-playlist-channel-checkbox" onchange="toggleChannelSelection('${channel.id}')" ${selectedChannels.has(channel.id) ? 'checked' : ''}>`
+                    : (isNameSorted ? `<span class="channel-drag-handle" aria-hidden="true"></span>` : `<span class="channel-drag-handle" aria-hidden="true" title="拖拽排序">⠿</span>`);
+            const actions = (isBatchMode || inlineLines) ? '' : `
+                <div class="my-playlist-channel-actions">
+                    ${channel.url ? `<button class="channel-play-btn" title="在页面里播放" onclick="event.stopPropagation(); playInlineById('${channel.id}')">▶ 播放</button>` : ''}
+                    <button onclick="event.stopPropagation(); hideChannel('${channel.id}')">隐藏</button>
+                    <button title="以后叫这个名字的频道都不再出现（源换地址也一样）" onclick="event.stopPropagation(); blockChannelByName('${channel.id}')">屏蔽</button>
+                </div>
+            `;
+            return `
+                <div class="my-playlist-channel ${isBatchMode ? 'batch-mode' : ''} ${isProtected ? 'system-announcement' : ''} ${channel.id === lastEditedChannelId ? 'recently-edited' : ''}" data-channel-id="${channel.id}" ${dragAttrs}>
+                    ${inlineLines ? `<span class="aggregate-pos" title="同名线路第 ${opts.pos + 1} 条">${opts.pos + 1}</span>` : lead}
+                    ${channelStatusDots(channel)}
+                    <div class="my-playlist-channel-name" title="点击查看详情：${channel.name}" onclick="showChannelDetail('${channel.id}', false)" style="cursor: pointer;">
+                        <span class="channel-detail-hint" aria-hidden="true">ⓘ</span>${channel.name}${inlineLines ? '' : channelSourceBadge(channel)}${isBatchMode || inlineLines ? '' : sameNameBadge(channel)}
+                    </div>
+                    ${actions}
+                </div>
+            `;
+        }
+
+        // 同名聚合卡片：一只台一张卡，点名字展开看全部线路（每条线路仍可播放/隐藏/看详情）。
+        function aggregateCardMarkup(group) {
+            const rep = group.channels[0];
+            const key = group.key;
+            const open = expandedAggregateKeys.has(key);
+            const isProtected = isSystemAnnouncementChannel(rep);
+            const lines = group.channels.map((ch, i) => singleChannelCard(ch, false, false, true, { inlineLines: true, pos: i })).join('');
+            return `
+                <div class="my-playlist-channel same-name-aggregate" data-aggregate-key="${escapeHtml(key)}">
+                    <span class="aggregate-expand ${open ? 'is-open' : ''}" title="${open ? '收起' : '展开'}同名线路" onclick="event.stopPropagation(); toggleAggregateGroup('${escapeHtml(key)}')">▶</span>
+                    ${channelStatusDots(rep)}
+                    <div class="my-playlist-channel-name" title="点击展开 ${group.channels.length} 条同名线路" onclick="toggleAggregateGroup('${escapeHtml(key)}')" style="cursor: pointer;">
+                        ${rep.name}${channelSourceBadge(rep)}<span class="same-name-badge" title="这个台有 ${group.channels.length} 条线路，点开逐条管理">同名×${group.channels.length}</span>
+                    </div>
+                    ${rep.url ? `<div class="my-playlist-channel-actions"><button class="channel-play-btn" title="播放第一条（默认源）" onclick="event.stopPropagation(); playInlineById('${rep.id}')">▶ 播放</button></div>` : ''}
+                </div>
+                ${open ? `<div class="aggregate-lines">${lines}<p class="channel-detail-help">共 ${group.channels.length} 条同名线路，排在最前的是默认源；要调整先后或拆分到不同分组，请关掉右上角「同名聚合」后逐条操作。</p></div>` : ''}
+            `;
+        }
+
+        // 卡片列表渲染：默认把同名频道聚合显示；批量管理 / 名称排序 / 公告组 / 关闭开关时逐条显示。
+        function renderChannelCards(group, isBatchMode, isNameSorted, isProtectedAnnouncement) {
+            const renderPlain = () => group.channels.map(channel => {
+                const isProtected = isSystemAnnouncementChannel(channel);
+                return singleChannelCard(channel, isProtected, isBatchMode, isNameSorted);
+            }).join('');
+            if (!sameNameAggregated || isBatchMode || isNameSorted || isProtectedAnnouncement) return renderPlain();
+
+            const groups = groupChannelsByName(group.channels);
+            const hasDup = groups.some(g => g && g.channels.length > 1);
+            if (!hasDup) return renderPlain(); // 没有同名频道就走原样，避免给单条卡片套壳
+
+            return groups.map(g => {
+                if (!g) return ''; // 公告频道：聚合模式下不会出现（公告组已走 renderPlain）
+                if (g.channels.length === 1) {
+                    const ch = g.channels[0];
+                    return singleChannelCard(ch, isSystemAnnouncementChannel(ch), false, false);
+                }
+                return aggregateCardMarkup(g);
+            }).join('');
         }
 
         function channelConfigKey(channel, groupName) {
