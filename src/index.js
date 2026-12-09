@@ -212,6 +212,8 @@ function dedupeByUrl(groups) {
     const kept = [];
     for (const ch of list) {
       const key = String((ch && ch.url) || '').trim();
+      // 「复制到分组」的副本是用户明确要求在同一 URL 多分组各放一份，跳过全局去重
+      if (ch && ch.copyTarget) { kept.push(ch); continue; }
       if (!key) { kept.push(ch); continue; } // 无 url 的条目不去重
       const prev = byUrl.get(key);
       if (prev) {
@@ -631,6 +633,12 @@ function rebuildChannels(extConfig, rules = [], aliases = null) {
         id: src.id || stableId(src.name, src.m3u8Url),
         name: src.name || '未命名', url: src.m3u8Url, group: gname,
         ...(sourceId ? { sourceId } : {}),
+        ...(src.copyTarget ? { copyTarget: true } : {}),
+        ...(src.logo ? { logo: src.logo } : {}),
+        // 回看声明随副本带过去；地址改过就不再适用（catchupUrl 记下声明对应的地址）
+        ...(src.catchup && (!src.catchupUrl || src.catchupUrl === src.m3u8Url)
+          ? { catchup: src.catchup, ...(src.catchupDays != null ? { catchupDays: src.catchupDays } : {}), ...(src.catchupSource ? { catchupSource: src.catchupSource } : {}) }
+          : {}),
       });
     }
   }
@@ -911,7 +919,8 @@ async function handleApi(request, env, url, rel) {
     if (files['system-config.json']) await env.IPTV_KV.put('sys-config', files['system-config.json']);
     return ok(null, { message: '已恢复' });
   }
-  if (seg === 'upload-logo' || seg === 'remove-logo' || seg === 'copy-channel') return fail('Worker 模式暂不支持');
+  if (seg === 'copy-channel' && method === 'POST') return copyChannelToGroups(env, body);
+  if (seg === 'upload-logo' || seg === 'remove-logo') return fail('Worker 模式暂不支持');
 
   return fail(`未知 API: /api/${seg}`, 404);
 }
@@ -1056,6 +1065,50 @@ async function handleExternalSources(env, body) {
   if (action === 'probeStart') return fail('Worker 模式暂不支持失效检测');
 
   return fail(`未知操作: ${action}`);
+}
+
+// 把当前频道复制到所选分组：每个目标分组建一条 mode:'direct' 的独立源（固定地址频道）。
+// 与上游 addSource/copyChannelToGroups 语义一致：name/url/logo + 回看声明带过去，
+// 副本落在「外部源管理」里，可单独删除。写回 ext-config 后立即重建 channels + M3U。
+async function copyChannelToGroups(env, body) {
+  const name = String(body.name || '').trim();
+  const url = String(body.url || '').trim();
+  const groups = Array.isArray(body.groups) ? body.groups.map(g => String(g || '').trim()).filter(Boolean) : [];
+  if (!name) return fail('缺少频道名称');
+  if (!url) return fail('缺少播放地址');
+  if (!groups.length) return fail('请先选择目标分组');
+
+  const cfg = await kvGet(env, 'ext-config', DEFAULT_EXT());
+  if (!Array.isArray(cfg.sources)) cfg.sources = [];
+  const now = Date.now();
+  let seq = 0;
+  const added = [];
+  for (const group of groups) {
+    const src = {
+      id: `ext_copy_${now.toString(36)}_${seq++}`,
+      name,
+      group,
+      mode: 'direct',
+      m3u8Url: url,
+      logo: String(body.logo || ''),
+      enabled: true,
+      autoRefresh: false,
+      updateOnStartup: false,
+      createdBy: 'copy-channel',
+      copyTarget: true, // 用户明确要求同 URL 在多个分组各留一份，跳过全局 URL 去重
+    };
+    // 回看声明随副本带过去；地址改过就不再适用（catchupUrl 记下当前地址）
+    if (body.catchup) {
+      src.catchup = body.catchup;
+      if (body.catchupDays != null) src.catchupDays = body.catchupDays;
+      if (body.catchupSource) src.catchupSource = body.catchupSource;
+      src.catchupUrl = url;
+    }
+    cfg.sources.push(src);
+    added.push(group);
+  }
+  await persistAndRebuild(env, cfg);
+  return ok(cfg, { added: added.length, groups: added, message: `已复制到 ${added.length} 个分组` });
 }
 
 // ================= 播放列表输出 =================
