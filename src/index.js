@@ -232,13 +232,22 @@ function dedupeByUrl(groups) {
   return out;
 }
 
-// 频道显示名去掉所有空格（半角、全角、不换行空格等 \s 覆盖的空白）和下划线 _。
+// 频道显示名规范化：去空格/下划线 + CCTV 编号归一。
+// CCTV-1综合 / CCTV1财经 / CCTV-5+体育赛事 → CCTV1 / CCTV5+；4K 频道单独保留为 CCTV4K。
 // 只改显示名 name；tvgName（EPG 匹配用）和 id（移动/改名/排序配置的 key）都不动，
 // 因此清洗不会影响用户已保存的 channelGroupMap / channelRenameMap / channelOrder。
+function normalizeCctvName(name) {
+  if (typeof name !== 'string' || !/^cctv/i.test(name)) return name;
+  if (/^cctv[-\s_]*4k/i.test(name)) return 'CCTV4K'; // 4K 频道（CCTV-4K超高清 / CCTV4K）
+  const m = name.match(/^cctv[-\s_]*(\d{1,2})(\+?)/i); // 编号频道：取数字 + 可选 +
+  if (m) return 'CCTV' + m[1] + m[2];
+  return name.replace(/^cctv[-\s_]+/i, 'CCTV'); // 无编号（CCTV-NEWS / CCTV-少儿高清）：仅去横杠
+}
+
 function stripNameSpaces(name) {
   if (typeof name !== 'string') return name;
   const stripped = name.replace(/[\s_]+/g, '');
-  return stripped || name; // 名字全是空格/下划线时保留原值，避免出现空名
+  return normalizeCctvName(stripped || name); // 名字全是空格/下划线时保留原值，避免出现空名
 }
 
 // 前端有两套字段约定：/api/channels 用 dataList，/api/my-playlist 用 channels。

@@ -11177,10 +11177,19 @@ if(success){
             return (myPlaylistConfig.channelGroupMap || {})[`${groupName}::${channel.id}`] || '';
         }
 
-        /** 频道显示名去掉所有空格（半角/全角/不换行）和下划线 _。与服务端口径一致，避免详情框和列表显示不一致。 */
+        /** CCTV 频道名规范化：CCTV-1综合/CCTV1财经→CCTV1，4K→CCTV4K。与服务端口径一致。 */
+        function normalizeCctvName(name) {
+            if (typeof name !== 'string' || !/^cctv/i.test(name)) return name;
+            if (/^cctv[-\s_]*4k/i.test(name)) return 'CCTV4K';
+            const m = name.match(/^cctv[-\s_]*(\d{1,2})(\+?)/i);
+            if (m) return 'CCTV' + m[1] + m[2];
+            return name.replace(/^cctv[-\s_]+/i, 'CCTV');
+        }
+
+        /** 频道显示名去空格（半角/全角/不换行）和下划线 _，并规范化 CCTV 编号。详情框/列表/改名输入口径一致。 */
         function stripNameSpaces(name) {
             if (typeof name !== 'string') return name;
-            return name.replace(/[\s_]+/g, '') || name;
+            return normalizeCctvName(name.replace(/[\s_]+/g, '') || name);
         }
 
         /**
