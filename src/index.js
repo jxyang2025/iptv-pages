@@ -470,6 +470,8 @@ function parseM3uContent(content) {
     const logoMatch = line.match(/tvg-logo="([^"]*)"/);
     const tvgNameMatch = line.match(/tvg-name="([^"]*)"/);
     const tvgIdMatch = line.match(/tvg-id="([^"]*)"/);
+    const uaMatch = line.match(/http-user-agent="([^"]*)"/i);
+    const refererMatch = line.match(/http-referer="([^"]*)"/i);
     const topFirst = /\sx-top-first="(?:1|true)"/i.test(line);
     const name = extractExtinfName(line);
     const catchup = resolveCatchup(headerCatchup, line);
@@ -483,6 +485,8 @@ function parseM3uContent(content) {
         url,
         ...(tvgNameMatch ? { tvgName: tvgNameMatch[1] } : {}),
         ...(tvgIdMatch ? { tvgId: tvgIdMatch[1] } : {}),
+        ...(uaMatch ? { httpUserAgent: uaMatch[1] } : {}),
+        ...(refererMatch ? { httpReferer: refererMatch[1] } : {}),
         ...(opts.length ? { opts } : {}),
         ...(topFirst ? { topFirst: true } : {}),
         ...catchup,
@@ -569,6 +573,9 @@ function buildM3u(channels) {
       if (ch.catchup) attrs.push(`catchup="${ch.catchup}"`);
       if (ch.catchupDays) attrs.push(`catchup-days="${ch.catchupDays}"`);
       if (ch.catchupSource) attrs.push(`catchup-source="${ch.catchupSource}"`);
+      // 逐频道 UA/Referer 透传：APTV 系订阅的央视/卫视靠它拿到咪咕 302 地址
+      if (ch.httpUserAgent) attrs.push(`http-user-agent="${ch.httpUserAgent}"`);
+      if (ch.httpReferer) attrs.push(`http-referer="${ch.httpReferer}"`);
       lines.push(`#EXTINF:-1 ${attrs.join(' ')},${ch.name}`);
       if (Array.isArray(ch.opts)) for (const o of ch.opts) lines.push(`#EXTVLCOPT:${o}`);
       lines.push(ch.url);
@@ -646,6 +653,8 @@ function rebuildChannels(extConfig, rules = [], aliases = null) {
           ...(sourceIds ? { sourceId, sourceIds: [...sourceIds] } : {}),
           ...(ch.logo ? { logo: ch.logo } : {}),
           ...(ch.opts ? { opts: ch.opts } : {}),
+          ...(ch.httpUserAgent ? { httpUserAgent: ch.httpUserAgent } : {}),
+          ...(ch.httpReferer ? { httpReferer: ch.httpReferer } : {}),
         });
       }
     } else if ((src.mode === 'direct' || src.mode === 'fetch') && src.m3u8Url) {
