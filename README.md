@@ -12,8 +12,9 @@
                     ├─ /api/*                                   →  Worker 内置 API
                     │     ├─ 订阅源 CRUD / 导入订阅 / 配置读写    →  KV 读写
                     │     └─ /api/auto-refresh                  →  查看/改频率/立即刷新
-                    ├─ /m3u  /interface.m3u  /txt                →  从 KV 输出播放列表
-                    └─ /playback.xml                            →  从 KV 输出合并后的 XMLTV 节目单
+                    ├─ /m3u  /interface.m3u  /txt                →  从 KV 输出播放列表（头部自动带 x-tvg-url）
+                    ├─ /playback.xml                            →  从 KV 输出合并后的 XMLTV 节目单
+                    └─ /epg.json?ch={name}&date={date}          →  TVBox 原生 DIYP JSON 节目单
 
 Cron Trigger ─每整点─> scheduled() → 按间隔拉取订阅 → 重建频道/M3U → KV
 ```
@@ -37,7 +38,7 @@ Cron Trigger ─每整点─> scheduled() → 按间隔拉取订阅 → 重建�
 | 我的频道（移动/隐藏/改名/分组/排序） | ✅ | 存 KV；单频道移动、逐条隐藏、整组隐藏、改名、分组排序保存后即时生效，管理页与订阅端一致 |
 | 同名频道批量移动 | ✅ | 频道详情移动时勾选「同步移动所有同名频道」，跨分组的多条同名线路一次归类 |
 | 同名聚合显示 | ✅ | 「我的频道」列表默认把同名频道合并成一张卡片（像播放器的同名聚合），点开逐条播放/隐藏/看详情；分组操作区可切换开/关，关掉或改名称排序/批量管理时恢复逐条显示 |
-| EPG 节目单聚合 | ✅ | 设置 → EPG 聚合可添加/启用/停用/删除/立即刷新 XMLTV 源（支持 `.xml` / `.xml.gz`），按优先级合并匹配本地频道的节目单写入 KV，`/playback.xml` 输出真实节目单；单源失败保留上次状态并在界面显示失败原因 |
+| EPG 节目单聚合 | ✅ | 设置 → EPG 聚合可添加/启用/停用/删除/立即刷新 XMLTV 源（支持 `.xml` / `.xml.gz`），按优先级合并匹配本地频道的节目单写入 KV，`/playback.xml` 输出真实节目单；`/interface.m3u` 头部自动注入 `x-tvg-url` 且每条频道写入与 XMLTV `<channel id>` 一致的 `tvg-id`，支持 XMLTV 的播放器无需手填 EPG 地址；仅支持 DIYP JSON 的 TVBox 可在配置里填一次模板 `https://tv.521986.xyz/epg.json?ch={name}&date={date}`（按频道名+日期自动取）；单源失败保留上次状态并在界面显示失败原因 |
 | 台标托管 / 用户令牌 / 直播抓取模块 | ⚠️ 占位 | 返回空结构，页面可用但不产生数据（Workers 无原生进程/浏览器） |
 | 咪咕/央视频等需浏览器登录的源 | ❌ | 需在原 Docker 后端使用 |
 
