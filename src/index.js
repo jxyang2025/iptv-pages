@@ -1402,8 +1402,10 @@ async function handlePlaylistOut(env, url, rel) {
     return new Response(m3u || '#EXTM3U\n', { headers });
   }
   if (first === 'playback.xml') {
-    const xml = await env.IPTV_KV.get(EPG_DATA_KEY, 'text');
-    return new Response(xml || EMPTY_XMLTV, {
+    const stored = await kvGet(env, EPG_DATA_KEY, EMPTY_XMLTV);
+    const xml = typeof stored === 'string' && stored.trim().startsWith('<?xml')
+      ? stored : EMPTY_XMLTV;
+    return new Response(xml, {
       headers: { 'Content-Type': 'application/xml;charset=UTF-8', 'Cache-Control': 'no-store' },
     });
   }
