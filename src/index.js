@@ -583,13 +583,16 @@ function stableId(name, url) {
 }
 
 // 把 channels 重新生成为 M3U 文本（分组顺序由调用方 sortGroupsByConfig 决定）
-function buildM3u(channels) {
-  const lines = ['#EXTM3U'];
+function buildM3u(channels, epgUrl = '') {
+  // 在 M3U 头部声明 EPG 地址，支持 TVBox / TiviMate / Kodi / APTV 自动加载节目单
+  const lines = [epgUrl ? `#EXTM3U x-tvg-url="${epgUrl}" url-tvg="${epgUrl}"` : '#EXTM3U'];
   const groups = Array.isArray(channels) ? channels : [];
   for (const g of groups) {
     for (const ch of (g.dataList || [])) {
       const attrs = [];
-      if (ch.tvgId) attrs.push(`tvg-id="${ch.tvgId}"`);
+      // tvg-id 用规范化频道名，与 /playback.xml 输出的 <channel id> 严格对齐
+      const epgId = stripNameSpaces(ch.name) || String(ch.tvgId || '').trim();
+      if (epgId) attrs.push(`tvg-id="${epgId.replace(/"/g, '&quot;')}"`);
       if (ch.tvgName || ch.name) attrs.push(`tvg-name="${ch.tvgName || ch.name}"`);
       if (ch.logo) attrs.push(`tvg-logo="${ch.logo}"`);
       attrs.push(`group-title="${g.name || ch.group || '未分组'}"`);
@@ -1157,33 +1160,49 @@ function parseXmltv(text) {
   return { channels, programmes };
 }
 
-// 本地频道索引：按 tvgId / id / 去空格频道名匹配 XMLTV 的 channel id 与 display-name
-async function loadEpgChannelKeys(env) {
-  const keys = new Set();
+// 本地频道索引：nameMap 用于把 EPG 频道归一到与 M3U tvg-id 一致的规范化频道名；
+// allKeys 额外兼容 tvgId / id 命中，避免更换数据源后匹配率下降。
+async function loadEpgNameIndex(env) {
+  const nameMap = new Map();
+  const altMap = new Map();
+  const allKeys = new Set();
   const raw = await kvGet(env, 'channels', []);
   for (const g of (Array.isArray(raw) ? raw : [])) {
     for (const ch of (g.channels || g.dataList || [])) {
-      for (const k of [ch.tvgId, ch.id, stripNameSpaces(ch.name)]) {
+      const nm = stripNameSpaces(ch.name);
+      if (nm) {
+        const k = nm.toLowerCase();
+        if (!nameMap.has(k)) nameMap.set(k, nm);
+        allKeys.add(k);
+      }
+      for (const k of [ch.tvgId, ch.id]) {
         const s = String(k || '').trim().toLowerCase();
-        if (s) keys.add(s);
+        if (s) {
+          allKeys.add(s);
+          if (nm && !altMap.has(s)) altMap.set(s, nm);
+        }
       }
     }
   }
-  return keys;
+  return { nameMap, altMap, allKeys };
 }
 
-function xmltvChannelKeys(id, block) {
-  const keys = new Set([String(id || '').trim().toLowerCase()]);
+function xmltvCandidateKeys(id, block) {
+  const keys = [String(id || '').trim().toLowerCase()].filter(Boolean);
   for (const m of String(block || '').matchAll(/<display-name[^>]*>([\s\S]*?)<\/display-name>/gi)) {
     const k = stripNameSpaces(m[1].replace(/<[^>]*>/g, '')).trim().toLowerCase();
-    if (k) keys.add(k);
+    if (k) keys.push(k);
   }
   return keys;
 }
 
+const epgEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const rewriteProgrammeChannel = (raw, newId) =>
+  String(raw).replace(/(\bchannel=")[^"]*(")/, (_, a, b) => `${a}${epgEsc(newId)}${b}`);
+
 // 抓取所有启用源、按优先级合并节目单写入 KV；单源失败保留其上次成功状态
 async function refreshEpg(env, cfg) {
-  const keys = await loadEpgChannelKeys(env);
+  const { nameMap, altMap, allKeys: keys } = await loadEpgNameIndex(env);
   const ordered = cfg.sources
     .map((s, i) => ({ s, i }))
     .filter(({ s }) => s.enabled !== false && /^https?:\/\//i.test(s.url))
@@ -1202,25 +1221,30 @@ async function refreshEpg(env, cfg) {
     try {
       const text = await fetchEpgXmltv(s.url);
       const { channels, programmes } = parseXmltv(text);
+      // 把 EPG 的 channel id 重写成本地规范化频道名，与 /interface.m3u 的 tvg-id 严格一致
+      const idMap = new Map();
       const matched = new Set();
       for (const [id, block] of channels.entries()) {
-        const hit = [...xmltvChannelKeys(id, block)].some(k => keys.has(k));
-        if (hit && !takenChannels.has(id)) {
-          takenChannels.add(id);
-          outChannels.set(id, block);
+        const cands = xmltvCandidateKeys(id, block);
+        let localName = '';
+        for (const c of cands) { if (nameMap.has(c)) { localName = nameMap.get(c); break; } }
+        if (!localName) { for (const c of cands) { if (altMap.has(c)) { localName = altMap.get(c); break; } } }
+        if (!localName) { for (const c of cands) { if (keys.has(c)) { localName = c; break; } } }
+        if (localName && !takenChannels.has(localName)) {
+          takenChannels.add(localName);
+          idMap.set(id, localName);
+          outChannels.set(localName, `<channel id="${epgEsc(localName)}"><display-name lang="zh">${epgEsc(localName)}</display-name></channel>`);
           matched.add(id);
         }
       }
       // 未声明 <channel> 的源，按 programme 的 channel 属性直接匹配本地频道
       for (const p of programmes) {
         const id = p.channel;
-        if (matched.has(id)) {
-          outProgrammes.push(p.raw);
-        } else if (!channels.has(id) && keys.has(id.trim().toLowerCase()) && !takenChannels.has(id)) {
-          takenChannels.add(id);
-          matched.add(id);
-          outProgrammes.push(p.raw);
-        }
+        const localName = idMap.get(id)
+          || (!channels.has(id)
+            ? (nameMap.get(stripNameSpaces(id).toLowerCase()) || altMap.get(String(id).trim().toLowerCase()))
+            : '');
+        if (localName) outProgrammes.push(rewriteProgrammeChannel(p.raw, localName));
       }
       s.lastStatus = 'ok';
       s.lastUpdated = Date.now();
@@ -1385,19 +1409,66 @@ async function copyChannelToGroups(env, body) {
   return ok(cfg, { added: added.length, groups: added, message: `已复制到 ${added.length} 个分组` });
 }
 
+// TVBox 原生 EPG 模板接口：/epg.json?ch={name}&date={date}
+// 返回 DIYP JSON 格式，配合配置里的 epg 模板按频道名+日期自动取节目单。
+async function handleDiypEpg(env, url) {
+  const ch = stripNameSpaces(url.searchParams.get('ch') || url.searchParams.get('name') || '').trim();
+  const nowBj = new Date(Date.now() + 8 * 3600000);
+  const day = url.searchParams.get('date') || nowBj.toISOString().slice(0, 10);
+  const dateKey = day.replace(/-/g, '');
+  const empty = { channel: ch, date: day, epg_data: [] };
+  if (!ch || !/^\d{8}$/.test(dateKey)) return json(empty);
+
+  const stored = await kvGet(env, EPG_DATA_KEY, EMPTY_XMLTV);
+  const xml = typeof stored === 'string' ? stored : EMPTY_XMLTV;
+  const chKey = ch.toLowerCase();
+  const matchedIds = new Set();
+  for (const m of xml.matchAll(/<channel\b([^>]*?)(?:\/>|>([\s\S]*?)<\/channel>)/gi)) {
+    const id = /(?:^|\s)id="([^"]*)"/i.exec(m[1])?.[1] || '';
+    const names = [id, ...[...String(m[2] || '').matchAll(/<display-name[^>]*>([\s\S]*?)<\/display-name>/gi)]
+      .map(x => stripNameSpaces(x[1].replace(/<[^>]*>/g, '')))];
+    if (names.some(n => stripNameSpaces(n).toLowerCase() === chKey)) matchedIds.add(id);
+  }
+  const epgData = [];
+  if (matchedIds.size) {
+    for (const m of xml.matchAll(/<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi)) {
+      const attr = m[1];
+      const id = /(?:^|\s)channel="([^"]*)"/i.exec(attr)?.[1] || '';
+      const start = /(?:^|\s)start="(\d{12})/i.exec(attr)?.[1] || '';
+      const stop = /(?:^|\s)stop="(\d{12})/i.exec(attr)?.[1] || '';
+      if (!matchedIds.has(id) || !start.startsWith(dateKey)) continue;
+      const title = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(m[2]) || [])[1]
+        ?.replace(/<[^>]*>/g, '').trim() || '';
+      epgData.push({
+        start: `${start.slice(8, 10)}:${start.slice(10, 12)}`,
+        end: `${stop.slice(8, 10)}:${stop.slice(10, 12)}`,
+        title,
+      });
+    }
+  }
+  return new Response(JSON.stringify({ channel: ch, date: day, epg_data: epgData }), {
+    headers: { 'Content-Type': 'application/json;charset=UTF-8', 'Cache-Control': 'public, max-age=300' },
+  });
+}
+
 // ================= 播放列表输出 =================
 async function handlePlaylistOut(env, url, rel) {
   const first = rel.split('/')[0].toLowerCase();
+  if (first === 'epg.json') return handleDiypEpg(env, url);
   if (first === 'm3u' || first === 'interface.m3u' || first === 'txt') {
     // 订阅端直接读缓存的 playlist-m3u 会拿不到管理页刚保存的分组顺序，
     // 因此出口按 channels + playlist-config.groupOrder 实时重建，调整后立即生效。
-    const [cfg, aliases, raw] = await Promise.all([
+    const [cfg, aliases, raw, epgCfg] = await Promise.all([
       kvGet(env, 'playlist-config', DEFAULT_PLAYLIST_CFG()),
       loadGroupAliases(env),
       kvGet(env, 'channels', []),
+      kvGet(env, EPG_CONFIG_KEY, { enabled: true, sources: [] }),
     ]);
     const groups = applyPlaylistConfig(normalizeGroups(raw, aliases), cfg);
-    const m3u = buildM3u(groups);
+    const hasEpg = epgCfg && epgCfg.enabled !== false
+      && (epgCfg.sources || []).some(s => s.enabled !== false && s.lastStatus === 'ok');
+    const epgUrl = hasEpg ? new URL('/playback.xml', url.origin).href : '';
+    const m3u = buildM3u(groups, epgUrl);
     const headers = { ...TEXT_HEADERS, 'Content-Disposition': 'inline; filename="interface.m3u"' };
     return new Response(m3u || '#EXTM3U\n', { headers });
   }
@@ -1445,7 +1516,7 @@ export default {
     if (/^api(\/|$)/i.test(first)) {
       return handleApi(request, env, url, rel);
     }
-    if (/^(m3u|interface\.m3u|playback\.xml|txt|u|relay|logos)(\/|$)/i.test(first)) {
+    if (/^(m3u|interface\.m3u|playback\.xml|epg\.json|txt|u|relay|logos)(\/|$)/i.test(first)) {
       return handlePlaylistOut(env, url, rel);
     }
 
