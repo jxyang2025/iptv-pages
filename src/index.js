@@ -620,6 +620,17 @@ function matchGroupByRules(name, rules) {
   return null;
 }
 
+// 「播放时也带上这个 UA」：给未自带逐频道 UA 的频道补 #EXTVLCOPT:http-user-agent（VLC/Kodi 认这一行）
+// 订阅里已自带 http-user-agent 的频道保持不变，逐频道 UA 优先。
+function buildSourceOpts(ch, src) {
+  const opts = Array.isArray(ch?.opts) ? [...ch.opts] : [];
+  if (src?.playWithUserAgent === true && src?.userAgent && !ch?.httpUserAgent
+      && !opts.some(o => /^http-user-agent=/i.test(String(o)))) {
+    opts.push(`http-user-agent=${src.userAgent}`);
+  }
+  return opts.length ? opts : null;
+}
+
 // 从外部源配置重建频道分组数组；rules 为关键字规则，aliases 为组名归一化别名
 function rebuildChannels(extConfig, rules = [], aliases = null) {
   const groups = new Map();
@@ -652,7 +663,7 @@ function rebuildChannels(extConfig, rules = [], aliases = null) {
           name: ch.name, url: ch.url, group: gname,
           ...(sourceIds ? { sourceId, sourceIds: [...sourceIds] } : {}),
           ...(ch.logo ? { logo: ch.logo } : {}),
-          ...(ch.opts ? { opts: ch.opts } : {}),
+          ...(buildSourceOpts(ch, src) ? { opts: buildSourceOpts(ch, src) } : {}),
           ...(ch.httpUserAgent ? { httpUserAgent: ch.httpUserAgent } : {}),
           ...(ch.httpReferer ? { httpReferer: ch.httpReferer } : {}),
         });
@@ -671,6 +682,7 @@ function rebuildChannels(extConfig, rules = [], aliases = null) {
         ...(sourceIds ? { sourceId, sourceIds: [...sourceIds] } : {}),
         ...(src.copyTarget ? { copyTarget: true } : {}),
         ...(src.logo ? { logo: src.logo } : {}),
+        ...(buildSourceOpts({ opts: src.opts }, src) ? { opts: buildSourceOpts({ opts: src.opts }, src) } : {}),
         // 回看声明随副本带过去；地址改过就不再适用（catchupUrl 记下声明对应的地址）
         ...(src.catchup && (!src.catchupUrl || src.catchupUrl === src.m3u8Url)
           ? { catchup: src.catchup, ...(src.catchupDays != null ? { catchupDays: src.catchupDays } : {}), ...(src.catchupSource ? { catchupSource: src.catchupSource } : {}) }

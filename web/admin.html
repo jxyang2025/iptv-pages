@@ -9493,7 +9493,7 @@
                                 <input type="checkbox" ${source.playWithUserAgent === true ? 'checked' : ''} onchange="updateExternalField(${index}, 'playWithUserAgent', this.checked)">
                                 播放时也带上这个 UA
                             </label>
-                            <div class="form-hint">勾选后，本源频道在 m3u 里都带上 <code>#EXTVLCOPT:http-user-agent</code>，需要播放器认这一行（VLC、Kodi 等）；订阅里已自带 UA 的频道保持不变。带请求头的频道 TXT 格式放不下，会从 TXT 订阅里跳过。</div>
+                            <div class="form-hint">勾选后，本源未自带 UA 的频道在 m3u 里带上 <code>#EXTVLCOPT:http-user-agent</code>（VLC、Kodi 等播放器认这一行）；订阅里已自带逐频道 UA 的保持不变。带请求头的频道 TXT 格式放不下，会从 TXT 订阅里跳过。<br>TVBox 等播放器不认 <code>#EXTVLCOPT</code>，其所需的逐频道 <code>http-user-agent="..."</code> 属性由 Worker 自动透传，无需勾选此项。</div>
                         </div>
                         ${externalProxyField(index, source, { list: !source.localImport, saveLabel: '导入并保存' })}
                         ${!source.localImport ? `
