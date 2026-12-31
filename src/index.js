@@ -950,9 +950,8 @@ async function handleApi(request, env, url, rel) {
   // 二次配置：返回结构正确的空值，保证对应标签页可用
   if (seg === 'alerts') return ok([]);
   if (seg === 'epg-sources') {
-    const d = { enabled: false, sources: [] };
-    if (method === 'GET') return ok(d, { legacyUrls: [], defaultUrl: '' });
-    return ok(body.data || d, { message: '已保存' });
+    if (method === 'GET') return ok(await loadEpgConfig(env), { legacyUrls: [], defaultUrl: '' });
+    return handleEpgSources(env, body);
   }
   if (seg === 'notify') {
     const d = { channels: [], types: [], templates: [] };
@@ -1084,6 +1083,205 @@ async function handleGroupAlias(env, body) {
   return ok(list, { message: action === 'rebuild' ? '已重建' : '已保存' });
 }
 
+// ---------- EPG 节目单聚合：KV 持久化 + XMLTV 抓取与 /playback.xml 输出 ----------
+const EPG_CONFIG_KEY = 'epg-sources';
+const EPG_DATA_KEY = 'epg-xmltv';
+const EPG_MAX_BYTES = 8 * 1024 * 1024; // 解压后上限 8MB，避免 Worker 内存超限
+const EPG_MAX_PROGRAMMES = 60000;
+const EMPTY_XMLTV = '<?xml version="1.0" encoding="UTF-8"?><tv></tv>';
+
+const epgClampInt = (v, min, max, fallback) => {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+
+function normalizeEpgSource(s) {
+  const url = String(s?.url || '').trim();
+  return {
+    id: String(s?.id || stableId(String(s?.name || '') + '|' + url)),
+    name: String(s?.name || '未命名').trim() || '未命名',
+    url,
+    enabled: s?.enabled !== false,
+    refreshInterval: epgClampInt(s?.refreshInterval, 10, 100000, 720),
+    priority: epgClampInt(s?.priority, 0, 9999, 10),
+    overrideOfficial: s?.overrideOfficial === true,
+    ...(s?.lastStatus ? { lastStatus: s.lastStatus } : {}),
+    ...(s?.lastUpdated ? { lastUpdated: s.lastUpdated } : {}),
+    ...(s?.channelCount != null ? { channelCount: s.channelCount } : {}),
+    ...(s?.matchedCount != null ? { matchedCount: s.matchedCount } : {}),
+  };
+}
+
+async function loadEpgConfig(env) {
+  const cfg = await kvGet(env, EPG_CONFIG_KEY, null);
+  if (!cfg || typeof cfg !== 'object') return { enabled: true, sources: [] };
+  return {
+    enabled: cfg.enabled !== false,
+    sources: (Array.isArray(cfg.sources) ? cfg.sources : []).map(normalizeEpgSource),
+  };
+}
+
+// 抓取单个 XMLTV 源；支持 .gz / Content-Encoding: gzip / gzip 魔数
+async function fetchEpgXmltv(url) {
+  const resp = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; IPTV-EPG/1.0)', Accept: 'application/xml,text/xml,application/gzip,*/*' },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  let buf = await resp.arrayBuffer();
+  const head = new Uint8Array(buf.slice(0, 2));
+  const isGzip = /\.gz(\?|$)/i.test(url)
+    || /gzip/i.test(resp.headers.get('Content-Encoding') || '')
+    || (head[0] === 0x1f && head[1] === 0x8b);
+  if (isGzip && typeof DecompressionStream !== 'undefined') {
+    buf = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  }
+  if (buf.byteLength > EPG_MAX_BYTES) throw new Error(`XMLTV 超过 ${Math.round(EPG_MAX_BYTES / 1048576)}MB 上限`);
+  return new TextDecoder('utf-8').decode(buf);
+}
+
+// 轻量 XMLTV 解析：Workers 无 DOMParser，按 <channel>/<programme> 块提取原始片段
+function parseXmltv(text) {
+  const channels = new Map();
+  for (const m of text.matchAll(/<channel\b([^>]*?)(?:\/>|>([\s\S]*?)<\/channel>)/gi)) {
+    const id = /(?:^|\s)id="([^"]*)"/i.exec(m[1])?.[1];
+    if (id) channels.set(id, m[0]);
+  }
+  const programmes = [];
+  for (const m of text.matchAll(/<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi)) {
+    const ch = /(?:^|\s)channel="([^"]*)"/i.exec(m[1])?.[1];
+    if (!ch) continue;
+    programmes.push({ channel: ch, raw: m[0] });
+    if (programmes.length >= EPG_MAX_PROGRAMMES) break;
+  }
+  return { channels, programmes };
+}
+
+// 本地频道索引：按 tvgId / id / 去空格频道名匹配 XMLTV 的 channel id 与 display-name
+async function loadEpgChannelKeys(env) {
+  const keys = new Set();
+  const raw = await kvGet(env, 'channels', []);
+  for (const g of (Array.isArray(raw) ? raw : [])) {
+    for (const ch of (g.channels || g.dataList || [])) {
+      for (const k of [ch.tvgId, ch.id, stripNameSpaces(ch.name)]) {
+        const s = String(k || '').trim().toLowerCase();
+        if (s) keys.add(s);
+      }
+    }
+  }
+  return keys;
+}
+
+function xmltvChannelKeys(id, block) {
+  const keys = new Set([String(id || '').trim().toLowerCase()]);
+  for (const m of String(block || '').matchAll(/<display-name[^>]*>([\s\S]*?)<\/display-name>/gi)) {
+    const k = stripNameSpaces(m[1].replace(/<[^>]*>/g, '')).trim().toLowerCase();
+    if (k) keys.add(k);
+  }
+  return keys;
+}
+
+// 抓取所有启用源、按优先级合并节目单写入 KV；单源失败保留其上次成功状态
+async function refreshEpg(env, cfg) {
+  const keys = await loadEpgChannelKeys(env);
+  const ordered = cfg.sources
+    .map((s, i) => ({ s, i }))
+    .filter(({ s }) => s.enabled !== false && /^https?:\/\//i.test(s.url))
+    .sort((a, b) => {
+      const ao = a.s.overrideOfficial ? 0 : 1, bo = b.s.overrideOfficial ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      if (a.s.priority !== b.s.priority) return a.s.priority - b.s.priority;
+      return a.i - b.i;
+    });
+
+  const takenChannels = new Set();
+  const outChannels = new Map();
+  const outProgrammes = [];
+
+  for (const { s } of ordered) {
+    try {
+      const text = await fetchEpgXmltv(s.url);
+      const { channels, programmes } = parseXmltv(text);
+      const matched = new Set();
+      for (const [id, block] of channels.entries()) {
+        const hit = [...xmltvChannelKeys(id, block)].some(k => keys.has(k));
+        if (hit && !takenChannels.has(id)) {
+          takenChannels.add(id);
+          outChannels.set(id, block);
+          matched.add(id);
+        }
+      }
+      // 未声明 <channel> 的源，按 programme 的 channel 属性直接匹配本地频道
+      for (const p of programmes) {
+        const id = p.channel;
+        if (matched.has(id)) {
+          outProgrammes.push(p.raw);
+        } else if (!channels.has(id) && keys.has(id.trim().toLowerCase()) && !takenChannels.has(id)) {
+          takenChannels.add(id);
+          matched.add(id);
+          outProgrammes.push(p.raw);
+        }
+      }
+      s.lastStatus = 'ok';
+      s.lastUpdated = Date.now();
+      s.channelCount = channels.size || matched.size;
+      s.matchedCount = matched.size;
+    } catch (e) {
+      s.lastStatus = `抓取失败: ${e && e.message ? e.message : String(e)}`;
+    }
+  }
+
+  const xml = cfg.enabled === false
+    ? EMPTY_XMLTV
+    : `<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="iptv-pages-epg">\n${[...outChannels.values()].join('\n')}\n${outProgrammes.join('\n')}\n</tv>\n`;
+  await kvPut(env, EPG_DATA_KEY, xml);
+  await kvPut(env, EPG_CONFIG_KEY, cfg);
+  return cfg;
+}
+
+// Cron 每小时触发：仅在任一启用源到达 refreshInterval 时抓取
+async function maybeRefreshEpg(env) {
+  const cfg = await loadEpgConfig(env);
+  if (!cfg.enabled) return;
+  const now = Date.now();
+  const due = cfg.sources.some(s => s.enabled !== false && /^https?:\/\//i.test(s.url)
+    && (!s.lastUpdated || now - s.lastUpdated >= s.refreshInterval * 60000));
+  if (due) await refreshEpg(env, cfg);
+}
+
+async function handleEpgSources(env, body) {
+  const action = body.action || 'add';
+  const cfg = await loadEpgConfig(env);
+  let message = '已保存';
+
+  if (action === 'setEnabled') {
+    cfg.enabled = body.enabled !== false;
+  } else if (action === 'add') {
+    const src = body.source || {};
+    const url = String(src.url || '').trim();
+    if (!/^https?:\/\//i.test(url)) return fail('请填写 http:// 或 https:// 开头的 EPG 源地址');
+    cfg.sources.push(normalizeEpgSource({ ...src, url }));
+    message = '已添加 EPG 源，下次更新生效（或点「立即刷新」）';
+  } else if (action === 'update') {
+    const i = parseInt(body.index, 10);
+    if (!Number.isInteger(i) || i < 0 || i >= cfg.sources.length) return fail('EPG 源不存在');
+    cfg.sources[i] = normalizeEpgSource({ ...cfg.sources[i], ...(body.fields || {}) });
+  } else if (action === 'remove') {
+    const i = parseInt(body.index, 10);
+    if (!Number.isInteger(i) || i < 0 || i >= cfg.sources.length) return fail('EPG 源不存在');
+    cfg.sources.splice(i, 1);
+    message = '已删除';
+  } else if (action === 'refresh') {
+    await refreshEpg(env, cfg);
+    return ok(cfg, { message: 'EPG 已刷新并应用' });
+  } else {
+    return fail(`未知操作: ${action}`);
+  }
+
+  await kvPut(env, EPG_CONFIG_KEY, cfg);
+  return ok(cfg, { message });
+}
+
 // ---------- 外部源：保存 + 导入订阅 ----------
 async function handleExternalSources(env, body) {
   const action = body.action || 'save';
@@ -1204,8 +1402,9 @@ async function handlePlaylistOut(env, url, rel) {
     return new Response(m3u || '#EXTM3U\n', { headers });
   }
   if (first === 'playback.xml') {
-    return new Response('<?xml version="1.0" encoding="UTF-8"?><tv></tv>', {
-      headers: { 'Content-Type': 'application/xml;charset=UTF-8' },
+    const xml = await env.IPTV_KV.get(EPG_DATA_KEY, 'text');
+    return new Response(xml || EMPTY_XMLTV, {
+      headers: { 'Content-Type': 'application/xml;charset=UTF-8', 'Cache-Control': 'no-store' },
     });
   }
   if (first === 'logos' || first === 'u' || first === 'relay') {
@@ -1221,6 +1420,7 @@ export default {
     try {
       const result = await runAutoRefresh(env, { cron: controller.cron || '' });
       console.log('[auto-refresh]', JSON.stringify(result));
+      try { await maybeRefreshEpg(env); } catch (e) { console.error('[epg-refresh]', e && e.message ? e.message : e); }
       // 所有可预期结果都已妥善记录，无需 Cloudflare 重复执行
       if (controller.noRetry) controller.noRetry();
       return result;
