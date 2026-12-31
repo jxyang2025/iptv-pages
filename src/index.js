@@ -323,10 +323,10 @@ function applyPlaylistConfig(baseGroups, cfg) {
     return pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : pattern === name;
   });
 
-  const buckets = new Map();
-  const push = (name, ch) => {
+  const buckets = new Map(); // 显示分组名 -> [{ ch, origin }]，origin 为原始分组名，用于套 channelOrder
+  const push = (name, ch, origin) => {
     if (!buckets.has(name)) buckets.set(name, []);
-    buckets.get(name).push(ch);
+    buckets.get(name).push({ ch, origin });
   };
 
   for (const g of (Array.isArray(baseGroups) ? baseGroups : [])) {
@@ -349,7 +349,7 @@ function applyPlaylistConfig(baseGroups, cfg) {
         if (isDeletedGroup(originalGroup)) continue;
       }
       if (isSystem && originalGroup === '公告') target = '公告';
-      push(target, channel);
+      push(target, channel, originalGroup);
     }
   }
 
@@ -360,7 +360,29 @@ function applyPlaylistConfig(baseGroups, cfg) {
     if (name && !buckets.has(name)) buckets.set(name, []);
   }
 
-  const out = [...buckets.entries()].map(([name, channels]) => ({ name, channels, dataList: channels }));
+  // 组内排序：按名称自动排序（numeric 让 CCTV2 排在 CCTV10 前），或套用前端拖拽保存的 channelOrder。
+  // channelOrder[显示分组名] = ["原始分组::频道ID", ...]；未登记的频道保持原相对顺序排在后面。
+  const sortMode = cfg.groupSortMode || {};
+  const channelOrder = cfg.channelOrder || {};
+  for (const [name, items] of buckets.entries()) {
+    if (sortMode[name] === 'name') {
+      items.sort((a, b) => String(a.ch.name || '').localeCompare(String(b.ch.name || ''), 'zh-Hans-CN', { numeric: true }));
+    } else if (Array.isArray(channelOrder[name])) {
+      const rank = new Map();
+      channelOrder[name].forEach((k, i) => { const key = String(k); if (!rank.has(key)) rank.set(key, i); });
+      const inf = rank.size;
+      const rankOf = (item) => {
+        const r = rank.get(`${item.origin}::${item.ch.id}`);
+        return r === undefined ? inf : r;
+      };
+      items.sort((a, b) => rankOf(a) - rankOf(b));
+    }
+  }
+
+  const out = [...buckets.entries()].map(([name, items]) => {
+    const channels = items.map(x => x.ch);
+    return { name, channels, dataList: channels };
+  });
   return sortGroupsByConfig(out, cfg);
 }
 
