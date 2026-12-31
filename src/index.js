@@ -191,6 +191,10 @@ function canonicalGroupName(name, aliases = null) {
   if (Object.prototype.hasOwnProperty.call(BUILTIN_GROUP_CANON, sig)) {
     return BUILTIN_GROUP_CANON[sig];
   }
+  // 协议/线路版本变体（举一反三）：央视IPV4 / 央视IPV6 / ☘️卫视IPV8 → 央视 / 卫视
+  // 放在精确别名与内置表之后，不覆盖用户已配置的自定义别名。
+  const ver = /^(央视|卫视|cctv)\s*ipv\d+/i.exec(raw.replace(/^[^\p{L}\p{N}]+/u, ''));
+  if (ver) return ver[1].toLowerCase() === 'cctv' ? '央视' : ver[1];
   // 通用归一（举一反三）：未命中任何表时，剥离 emoji 前缀与尾部修饰词，用核心名作统一组名。
   // 例：☘️北京频道 / 北京频道 / 北京 → 北京；🌸上海高清 / 上海频道 → 上海。
   // 只有核心名非空时才发现作用；纯 emoji / 纯修饰词的组名保持原样，避免误合并。
@@ -305,6 +309,18 @@ function sortGroupsByConfig(groups, cfg) {
   return [...fixed, ...rest];
 }
 
+// 央视编号自动排序权重：CCTV1→CCTV17（CCTV5+ 紧跟 CCTV5），其后 CCTV4K、CGTN、CHC，
+// 其余频道保持原相对顺序。与静态 channelOrder 不同，它按频道名实时计算，新增订阅频道自动落位。
+function channelAutoRank(name) {
+  const s = String(name == null ? '' : name).trim();
+  const m = /^CCTV(\d{1,2})(\+?)$/i.exec(s);
+  if (m) return [0, parseInt(m[1], 10), m[2] ? 1 : 0];
+  if (/^CCTV4K/i.test(s)) return [1, 0, 0];
+  if (/^CGTN/i.test(s)) return [2, 0, 0];
+  if (/^CHC/i.test(s)) return [3, 0, 0];
+  return [4, 0, 0];
+}
+
 // 上游 applyConfig 的核心：把「我的频道」配置应用到原始频道上。
 // 关键：单频道移动的 key 用「原始分组名::频道ID」，与前端保存时一致；
 // 目标分组优先级：单频道移动 > 分组重命名 > 原始分组。
@@ -360,13 +376,20 @@ function applyPlaylistConfig(baseGroups, cfg) {
     if (name && !buckets.has(name)) buckets.set(name, []);
   }
 
-  // 组内排序：按名称自动排序（numeric 让 CCTV2 排在 CCTV10 前），或套用前端拖拽保存的 channelOrder。
-  // channelOrder[显示分组名] = ["原始分组::频道ID", ...]；未登记的频道保持原相对顺序排在后面。
+  // 组内排序：按名称自动排序（numeric 让 CCTV2 排在 CCTV10 前）、按央视编号自动排序（cctv），
+  // 或套用前端拖拽保存的 channelOrder。自动排序模式由 Worker 实时计算，新增频道自动落位；
+  // channelOrder[显示分组名] = ["原始分组::频道ID", ...] 属于手动快照，未登记的频道排在后面。
   const sortMode = cfg.groupSortMode || {};
   const channelOrder = cfg.channelOrder || {};
   for (const [name, items] of buckets.entries()) {
     if (sortMode[name] === 'name') {
       items.sort((a, b) => String(a.ch.name || '').localeCompare(String(b.ch.name || ''), 'zh-Hans-CN', { numeric: true }));
+    } else if (sortMode[name] === 'cctv') {
+      items.sort((a, b) => {
+        const ra = channelAutoRank(a.ch.name), rb = channelAutoRank(b.ch.name);
+        for (let k = 0; k < 3; k++) if (ra[k] !== rb[k]) return ra[k] - rb[k];
+        return 0; // 稳定排序：同名多条线路保持原相对顺序
+      });
     } else if (Array.isArray(channelOrder[name])) {
       const rank = new Map();
       channelOrder[name].forEach((k, i) => { const key = String(k); if (!rank.has(key)) rank.set(key, i); });
