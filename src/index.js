@@ -268,7 +268,11 @@ function normalizeGroups(groups, aliases = null) {
     for (const ch of list) {
       if (!ch) { bucket.push(ch); continue; }
       const cleanName = stripNameSpaces(ch.name);
-      bucket.push(cleanName !== ch.name || ch.group !== name ? { ...ch, name: cleanName, group: name } : ch);
+      const patch = {};
+      if (cleanName !== ch.name || ch.group !== name) { patch.name = cleanName; patch.group = name; }
+      // 兼容 KV 里旧格式（只有单数字段 sourceId）：读取出口补齐 sourceIds，部署后无需重建订阅即生效
+      if (!Array.isArray(ch.sourceIds) && ch.sourceId) patch.sourceIds = [ch.sourceId];
+      bucket.push(Object.keys(patch).length ? { ...ch, ...patch } : ch);
     }
   }
   // 再做 URL 全局去重；dedupeByUrl 返回的分组已同时带 channels/dataList 双字段。
@@ -593,8 +597,9 @@ function rebuildChannels(extConfig, rules = [], aliases = null) {
   const sources = Array.isArray(extConfig.sources) ? extConfig.sources : [];
   for (const src of sources) {
     if (src.enabled === false) continue;
-    // 来源标识：前端 sourceNamesFor 映射 ext:<id> → 源名（徽标显示）；去重时并入 sourceIds
+    // 来源标识：前端 sourceNamesFor 读 sourceIds 数组，并按 /api/source-profiles 把 ext:<id> 映射成源名
     const sourceId = src.id ? `ext:${src.id}` : '';
+    const sourceIds = sourceId ? [sourceId] : null;
     if (src.mode === 'subscription' && Array.isArray(src.parsedChannels)) {
       for (const ch of src.parsedChannels) {
         let gname;
@@ -616,7 +621,7 @@ function rebuildChannels(extConfig, rules = [], aliases = null) {
         groups.get(gname).push({
           id: ch.id || stableId(ch.name, ch.url),
           name: ch.name, url: ch.url, group: gname,
-          ...(sourceId ? { sourceId } : {}),
+          ...(sourceIds ? { sourceId, sourceIds: [...sourceIds] } : {}),
           ...(ch.logo ? { logo: ch.logo } : {}),
           ...(ch.opts ? { opts: ch.opts } : {}),
         });
@@ -632,7 +637,7 @@ function rebuildChannels(extConfig, rules = [], aliases = null) {
       groups.get(gname).push({
         id: src.id || stableId(src.name, src.m3u8Url),
         name: src.name || '未命名', url: src.m3u8Url, group: gname,
-        ...(sourceId ? { sourceId } : {}),
+        ...(sourceIds ? { sourceId, sourceIds: [...sourceIds] } : {}),
         ...(src.copyTarget ? { copyTarget: true } : {}),
         ...(src.logo ? { logo: src.logo } : {}),
         // 回看声明随副本带过去；地址改过就不再适用（catchupUrl 记下声明对应的地址）
@@ -865,7 +870,12 @@ async function handleApi(request, env, url, rel) {
   if (seg === 'my-playlist-profiles' && method === 'GET') return ok([{ id: 'default', name: '默认' }]);
   if (seg === 'my-playlist-profiles' && method === 'POST') return ok(null, { message: '已保存' });
   if (seg === 'source-profiles' && method === 'GET') {
-    return ok({ sources: [], profiles: [{ id: 'default', name: '默认' }], disabled: {} });
+    // 真实返回 ext:<id> → 源名映射，供前端 sourceNamesFor() 显示「来源」，不再全部退回「来源未知」
+    const ext = await kvGet(env, 'ext-config', DEFAULT_EXT());
+    const sources = (Array.isArray(ext.sources) ? ext.sources : [])
+      .filter(s => s && s.id)
+      .map(s => ({ id: `ext:${s.id}`, name: s.name || s.id, type: 'external' }));
+    return ok({ sources, profiles: [{ id: 'default', name: '默认' }], disabled: {} });
   }
   if (seg === 'source-profiles' && method === 'POST') {
     return ok({ profileId: body.profileId || 'default', disabledSources: [] });
